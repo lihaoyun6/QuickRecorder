@@ -24,91 +24,62 @@ extension AppDelegate {
 struct iDevicePopoverView: View {
     var closePopover: () -> Void
     @State private var devices = SCContext.getiDevice()
-    @State private var hoverIndex = -1
     @State private var mute = false
     @State private var preset = AVCaptureSession.Preset.high
-    //@NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    var appDelegate = AppDelegate.shared
     
     var body: some View {
-        VStack( alignment: .center, spacing: 0) {
-            if devices.count < 1 {
-                HStack {
-                    ZStack {
-                        Circle().frame(width: 26)
-                            .foregroundStyle(.primary)
-                            .opacity(0.2)
-                        Image(systemName:"iphone.slash")
-                            .foregroundStyle(.primary)
-                            .font(.system(size: 12))
-                    }.padding(.leading, 9)
-                    Text("No Devices Found!")
-                        .padding(.vertical, 8).padding(.trailing, 10)
+        VStack(alignment: .leading, spacing: 8) {
+            if devices.isEmpty {
+                HStack(spacing: 12) {
+                    Image(systemName: "iphone")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(Color.mypurple)
+                        .frame(width: 36, height: 36)
+                        .background(Color.mypurple.opacity(0.12), in: Circle())
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("No Devices Found!").font(.headline)
+                        Text("Connect your device via USB")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .frame(maxWidth: .infinity)
-                Divider().padding(.vertical, 5)
-                Text("Connect your device via USB")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .padding(.bottom, 1)
             } else {
-                ForEach(devices.indices, id: \.self) { index in
-                    Button(action: {
+                ForEach(devices, id: \.uniqueID) { device in
+                    Button {
                         closePopover()
                         closeAllWindow()
                         DispatchQueue.global().async {
-                            AVOutputClass.shared.startRecording(with: devices[index], mute: mute, preset: preset)
+                            AVOutputClass.shared.startRecording(with: device, mute: mute, preset: preset)
                         }
-                    }, label: {
-                        HStack {
-                            ZStack {
-                                Circle().frame(width: 26)
-                                    .foregroundStyle(.primary)
-                                    .opacity(0.2)
-                                Image(systemName:"apple.logo")
-                                    .foregroundStyle(.primary)
-                                    .font(.system(size: 12))
-                                    .offset(x: -0.5, y:  -0.5)
-                            }.padding(.leading, 9)
-                            Text(devices[index].localizedName)
-                                .padding(.vertical, 8).padding(.trailing, 10)
-                            Spacer()
-                        }
-                        .frame(maxWidth: .infinity)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5)
-                                .foregroundStyle(.primary)
-                                .opacity(hoverIndex == index ? 0.2 : 0.0)
-                        )
-                        .onHover{ hovering in
-                            if hoverIndex != index { hoverIndex = index }
-                            if !hovering { hoverIndex = -1 }
-                        }
-                    }).buttonStyle(.plain)
-                }
-                Divider().padding(.top, 5)
-                HStack(spacing: 0) {
-                    Text("Mute").font(.system(size: 10)).foregroundStyle(.secondary).padding(.trailing, 6)
-                    Toggle(isOn: $mute) {}
-                        .toggleStyle(.checkbox)
-                        .scaleEffect(0.83)
-                    Spacer()
-                    Text("Preset").font(.system(size: 10)).foregroundStyle(.secondary).padding(.trailing, -10)
-                    Picker("", selection: $preset) {
-                        Text("Low".local).tag(AVCaptureSession.Preset.low)
-                        Text("Medium".local).tag(AVCaptureSession.Preset.medium)
-                        Text("High".local).tag(AVCaptureSession.Preset.high)
+                    } label: {
+                        Label(device.localizedName, systemImage: "iphone")
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 4)
                     }
-                    .buttonStyle(.borderless)
-                    .scaleEffect(0.7)
-                    .offset(y: -0.5)
-                }.padding(.vertical, 4).padding(.leading, 10)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.recordingControl)
+                }
+                Divider()
+                HStack(spacing: 12) {
+                    Toggle("Mute", isOn: $mute)
+                        .toggleStyle(.checkbox)
+                    Spacer(minLength: 0)
+                    Picker("Preset", selection: $preset) {
+                        Text("Low").tag(AVCaptureSession.Preset.low)
+                        Text("Medium").tag(AVCaptureSession.Preset.medium)
+                        Text("High").tag(AVCaptureSession.Preset.high)
+                    }
+                    .fixedSize()
+                }
+                .controlSize(.small)
                 Text("If you are on a call, enable \"Mute\"")
-                    .font(.system(size: 10))
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                    .padding(.bottom, 1)
             }
-        }.padding(5)
+        }
+        .padding(12)
+        .frame(idealWidth: 240, maxWidth: 300, alignment: .leading)
     }
 }
 

@@ -569,9 +569,6 @@ class AudioPlayerManager: ObservableObject {
             DispatchQueue.main.async { self.exporting = true }
             do {
                 guard let audioFile1 = self.audioFile1, let audioFile2 = self.audioFile2 else { return }
-                self.playerNode1.scheduleFile(audioFile1, at: nil, completionHandler: nil)
-                self.playerNode2.scheduleFile(audioFile2, at: nil, completionHandler: nil)
-                
                 let audioSettings = SCContext.updateAudioSettings(format: self.fileEncoder)
                 let outputFormat = self.playerNode1.outputFormat(forBus: 0)
                 let outputFile = try AVAudioFile(forWriting: url, settings: audioSettings, commonFormat: .pcmFormatFloat32, interleaved: false)
@@ -579,6 +576,8 @@ class AudioPlayerManager: ObservableObject {
                 try self.engine.enableManualRenderingMode(.offline, format: outputFormat, maximumFrameCount: 4096)
                 try self.engine.start()
                 
+                self.playerNode1.scheduleFile(audioFile1, at: nil, completionHandler: nil)
+                self.playerNode2.scheduleFile(audioFile2, at: nil, completionHandler: nil)
                 self.playerNode1.play()
                 self.playerNode2.play()
                 

@@ -12,192 +12,277 @@ import ScreenCaptureKit
 struct AppSelector: View {
     @StateObject var viewModel = AppSelectorViewModel()
     @State private var selected = [SCRunningApplication]()
-    @State private var display: SCDisplay!
-    @State private var selectedTab = 0
-    @State private var isPopoverShowing = false
+    @State private var display: SCDisplay?
+    @State private var refreshID = 0
     @State private var autoStop = 0
     var appDelegate = AppDelegate.shared
     
     var body: some View {
-        ZStack {
-            VStack(spacing: 15) {
-                if #available(macOS 15, *) {
-                    Text("Please select the App(s) to record").offset(y: 12)
-                } else {
-                    Text("Please select the App(s) to record")
-                }
-                TabView(selection: $selectedTab) {
-                    let allApps = viewModel.allApps.sorted(by: { $0.key.displayID < $1.key.displayID })
-                    ForEach(allApps, id: \.key) { element in
-                        let (screen, apps) = element
-                        let index = allApps.firstIndex(where: { $0.key == screen }) ?? 0
-                        ScrollView(.vertical) {
-                            VStack(spacing: 8) {
-                                ForEach(0..<apps.count/5 + 1, id: \.self) { rowIndex in
-                                    HStack(spacing: 20) {
-                                        ForEach(0..<5, id: \.self) { columnIndex in
-                                            let index = 5 * rowIndex + columnIndex
-                                            if index <= apps.count - 1 {
-                                                let item = apps[index]
-                                                Button(action: {
-                                                    if !selected.contains(item) {
-                                                        selected.append(item)
-                                                    } else {
-                                                        selected.removeAll{ $0 == item }
-                                                    }
-                                                }, label: {
-                                                    ZStack {
-                                                        VStack {
-                                                            Image(nsImage: SCContext.getAppIcon(item)!)
-                                                            let appName = item.applicationName
-                                                            let appID = item.bundleIdentifier
-                                                            Text(appName != "" ? appName : appID)
-                                                                .foregroundStyle(.secondary)
-                                                                .lineLimit(1)
-                                                                .truncationMode(.tail)
-                                                        }
-                                                        .frame(width: 110, height: 94)
-                                                        .padding(10)
-                                                        .background(
-                                                            Rectangle()
-                                                                .foregroundStyle(.blue)
-                                                                .cornerRadius(5)
-                                                                .opacity(selected.contains(item) ? 0.2 : 0.0)
-                                                        )
-                                                        Image(systemName: "circle.fill")
-                                                            .font(.system(size: 31))
-                                                            .foregroundStyle(.white)
-                                                            .opacity(selected.contains(item) ? 1.0 : 0.0)
-                                                            .offset(x: 20, y: 10)
-                                                        Image(systemName: "checkmark.circle.fill")
-                                                            .font(.system(size: 27))
-                                                            .foregroundStyle(.green)
-                                                            .opacity(selected.contains(item) ? 1.0 : 0.0)
-                                                            .offset(x: 20, y: 10)
-                                                    }
-                                                }).buttonStyle(.plain)
-                                            }
-                                        }
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.leading, 12).padding(.top, 4)
-                                }
+        RecordingSelectorPanel(title: "Select Applications", autoStop: $autoStop,
+                               canStart: !selected.isEmpty, selectionCount: selected.count, refresh: { refreshID += 1 }, start: startRecording) {
+            TabView(selection: $display) {
+                let allApps = viewModel.allApps.sorted(by: { $0.key.displayID < $1.key.displayID })
+                ForEach(allApps, id: \.key) { screen, apps in
+                    ScrollView {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 8) {
+                            ForEach(apps, id: \.processID) { app in
+                                appButton(app)
                             }
                         }
-                        .tag(index)
-                        .tabItem { Text(screen.nsScreen?.localizedName ?? ("Display ".local + "\(index)")) }
-                        .onAppear{ display = screen }
+                        .padding(8)
                     }
+                    .tag(Optional(screen))
+                    .tabItem { Text(screen.nsScreen?.localizedName ?? ("Display ".local + "\(screen.displayID)")) }
                 }
-                .frame(height: 445)
-                .padding(.horizontal, 10)
-                .onChange(of: selectedTab) { _ in selected.removeAll() }
-                .onReceive(viewModel.$isReady) { isReady in
-                    if isReady {
-                        let allApps = viewModel.allApps.sorted(by: { $0.key.displayID < $1.key.displayID })
-                        if let s = NSApp.windows.first(where: { $0.title == "App Selector".local })?.screen,
-                           let index = allApps.firstIndex(where: { $0.key.displayID == s.displayID }) {
-                            selectedTab = index
-                        }
-                    }
-                }
-                HStack(spacing: 4) {
-                    Button(action: {
-                        viewModel.updateAppList()
-                    }, label: {
-                        VStack{
-                            Image(systemName: "arrow.clockwise.circle.fill")
-                                .font(.system(size: 36))
-                                .foregroundStyle(.blue)
-                            Text("Refresh")
-                                .foregroundStyle(.secondary)
-                                .font(.system(size: 12))
-                        }
-                        
-                    }).buttonStyle(.plain)
-                    Spacer()
-                    OptionsView().padding(.leading, 18)
-                    Spacer()
-                    Button(action: {
-                        isPopoverShowing = true
-                    }, label: {
-                        Image(systemName: "timer")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.blue)
-                    })
-                    .buttonStyle(.plain)
-                    .padding(.top, 42.5)
-                    .popover(isPresented: $isPopoverShowing, arrowEdge: .bottom, content: {
-                        HStack {
-                            Text(" Stop after".local)
-                            TextField("", value: $autoStop, formatter: NumberFormatter())
-                                .textFieldStyle(RoundedBorderTextFieldStyle())
-                                //.onChange(of: autoStop) { newValue in SCContext.autoStop = newValue }
-                            Stepper("", value: $autoStop)
-                                .padding(.leading, -10)
-                            Text("minutes ".local)
-                        }
-                        .fixedSize()
-                        .padding()
-                    })
-                    Button(action: {
-                        startRecording()
-                    }, label: {
-                        VStack{
-                            Image(systemName: "record.circle.fill")
-                                .font(.system(size: 36))
-                                .foregroundStyle(.red)
-                            Text("Start")
-                                .foregroundStyle(.secondary)
-                                .font(.system(size: 12))
-                        }
-                    })
-                    .buttonStyle(.plain)
-                    .disabled(selected.count < 1)
-                }.padding(.horizontal, 40)
-                Spacer()
-            }.padding(.top, -5)
-        }.frame(width: 780, height:555)
+            }
+            .onChange(of: display) { _ in selected.removeAll() }
+        }
+        .task(id: refreshID) {
+            selected.removeAll()
+            display = nil
+            await viewModel.updateAppList()
+            guard !Task.isCancelled else { return }
+            let screens = viewModel.allApps.keys.sorted { $0.displayID < $1.displayID }
+            let screenID = NSApp.windows.first { $0.title == "App Selector".local }?.screen?.displayID
+            display = screens.first { $0.displayID == screenID } ?? screens.first
+        }
     }
-    
+
+    private func appButton(_ app: SCRunningApplication) -> some View {
+        let name = app.applicationName.isEmpty ? app.bundleIdentifier : app.applicationName
+        return Button {
+            if selected.contains(app) {
+                selected.removeAll { $0 == app }
+            } else {
+                selected.append(app)
+            }
+        } label: {
+            VStack(spacing: 8) {
+                if let icon = SCContext.getAppIcon(app) {
+                    Image(nsImage: icon).resizable().frame(width: 56, height: 56)
+                }
+                Text(name).lineLimit(1)
+            }
+        }
+        .buttonStyle(RecordingTargetStyle(isSelected: selected.contains(app)))
+        .help(name)
+    }
+
     func startRecording() {
+        guard let display, !selected.isEmpty else { return }
+        let apps = selected
         closeAllWindow()
         appDelegate.createCountdownPanel(screen: display) {
             SCContext.autoStop = autoStop
-            appDelegate.prepRecord(type: "application", screens: display, windows: nil, applications: selected)
+            appDelegate.prepRecord(type: "application", screens: display, windows: nil, applications: apps)
         }
     }
 }
 
 class AppSelectorViewModel: ObservableObject {
     @Published var allApps = [SCDisplay: [SCRunningApplication]]()
-    @Published var isReady = false
-    
-    init() {
-        updateAppList()
-    }
-    
-    func updateAppList() {
-        SCContext.updateAvailableContent {
-            guard let screens = SCContext.availableContent?.displays else { return }
-            for screen in screens {
-                var apps = [SCRunningApplication]()
-                let windows = SCContext.getWindows().filter({ NSIntersectsRect(screen.frame, $0.frame) })
-                for app in windows.map({ $0.owningApplication }) { if !apps.contains(app!) { apps.append(app!) }}
-                if ud.bool(forKey: "hideSelf") { apps = apps.filter({$0.bundleIdentifier != Bundle.main.bundleIdentifier}) }
-                DispatchQueue.main.async { self.allApps[screen] = apps }
+
+    @MainActor
+    func updateAppList() async {
+        allApps = [:]
+        guard let content = await SCContext.updateAvailableContent(onScreenWindowsOnly: true), !Task.isCancelled else { return }
+        let windows = SCContext.getWindows(in: content)
+        allApps = Dictionary(uniqueKeysWithValues: content.displays.map { screen in
+            var apps = [SCRunningApplication]()
+            for window in windows where NSIntersectsRect(screen.frame, window.frame) {
+                if let app = window.owningApplication, !apps.contains(app) { apps.append(app) }
             }
-            DispatchQueue.main.async { self.isReady = true }
+            return (screen, apps)
+        })
+    }
+}
+
+extension ButtonBorderShape {
+    static var recordingControl: Self {
+        if #available(macOS 14, *) { return .capsule }
+        return .roundedRectangle
+    }
+}
+
+struct RecordingSelectorPanel<Content: View, Tools: View>: View {
+    let title: LocalizedStringKey
+    @Binding var autoStop: Int
+    let canStart: Bool
+    let selectionCount: Int?
+    let refresh: () -> Void
+    let start: () -> Void
+    let tools: Tools
+    let content: Content
+
+    init(title: LocalizedStringKey, autoStop: Binding<Int>, canStart: Bool, selectionCount: Int? = nil, refresh: @escaping () -> Void,
+         start: @escaping () -> Void, @ViewBuilder tools: () -> Tools = { EmptyView() }, @ViewBuilder content: () -> Content) {
+        self.title = title
+        _autoStop = autoStop
+        self.canStart = canStart
+        self.selectionCount = selectionCount
+        self.refresh = refresh
+        self.start = start
+        self.tools = tools()
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text(title).font(.title2.weight(.semibold))
+                Spacer()
+                tools
+                Button(action: refresh) {
+                    Label("Refresh", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+                }
+                .help("Refresh")
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.recordingControl)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+
+            Divider()
+            HStack(spacing: 12) {
+                RecordingOptionsButton()
+                if let selectionCount, selectionCount > 0 {
+                    Text("\(selectionCount) selected")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                Spacer()
+                RecordingStartControls(autoStop: $autoStop, canStart: canStart, start: start)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+        }
+        .frame(width: 780, height: 555)
+    }
+}
+
+struct RecordingOptionsButton: View {
+    @State private var showsOptions = false
+
+    var body: some View {
+        Button { showsOptions.toggle() } label: {
+            Label("Recording Options", systemImage: "slider.horizontal.3")
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.recordingControl)
+        .popover(isPresented: $showsOptions, arrowEdge: .top) {
+            OptionsView()
+                .fixedSize()
+                .padding(16)
         }
     }
-    
-    /*func updateAppList() {
-        SCContext.updateAvailableContent{
-            DispatchQueue.main.async {
-                self.allApps = SCContext.getApps().filter({ $0.bundleIdentifier != Bundle.main.bundleIdentifier })
+}
+
+struct RecordingTargetStyle: ButtonStyle {
+    let isSelected: Bool
+    @State private var isHovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let tint: Color = isSelected ? .mypurple : .primary
+        configuration.label
+            .font(.callout)
+            .foregroundStyle(.primary)
+            .padding(8)
+            .frame(maxWidth: .infinity)
+            .background(shape.fill(tint.opacity(configuration.isPressed ? 0.18 : isSelected || isHovered ? 0.10 : 0.035)))
+            .overlay(shape.strokeBorder(isSelected ? Color.mypurple : .clear, lineWidth: 2))
+            .overlay(alignment: .topTrailing) {
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, Color.mypurple)
+                        .font(.system(size: 18, weight: .semibold))
+                        .padding(6)
+                        .accessibilityHidden(true)
+                }
             }
+            .contentShape(shape)
+            .onHover { isHovered = $0 }
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+struct RecordingStartControls: View {
+    @Binding var autoStop: Int
+    var canStart = true
+    let start: () -> Void
+    @State private var showsTimer = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button { showsTimer.toggle() } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "timer")
+                    if autoStop > 0 {
+                        Text("\(autoStop) min").monospacedDigit()
+                    }
+                }
+                .foregroundStyle(autoStop > 0 ? Color.mypurple : .primary)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityLabel(Text("Stop Timer"))
+            .help("Stop Timer")
+            .popover(isPresented: $showsTimer) {
+                HStack(spacing: 8) {
+                    Text(" Stop after")
+                    TextField("", value: $autoStop, formatter: NumberFormatter())
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 48)
+                    Stepper("", value: $autoStop).labelsHidden()
+                    Text("minutes ")
+                }
+                .fixedSize()
+                .padding(12)
+            }
+            Button(action: start) {
+                Label("Start", systemImage: "record.circle")
+                    .font(.body.weight(.semibold))
+            }
+            .buttonStyle(RecordingStartStyle())
+            .disabled(!canStart)
         }
-    }*/
+        .buttonBorderShape(.recordingControl)
+        .fixedSize()
+    }
+}
+
+private struct RecordingStartStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.isFocused) private var isFocused
+    @State private var isHovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 12)
+            .frame(height: 28)
+            .foregroundStyle(isEnabled ? Color.white : .secondary)
+            .background {
+                Capsule().fill(isEnabled ? Color.mypurple : Color.primary.opacity(0.08))
+                    .overlay {
+                        if isEnabled {
+                            Capsule().fill(.black.opacity(configuration.isPressed ? 0.18 : isHovered ? 0.08 : 0))
+                        }
+                    }
+            }
+            .overlay {
+                if isFocused {
+                    Capsule().inset(by: -2).stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2)
+                }
+            }
+            .contentShape(Capsule())
+            .onHover { isHovered = $0 }
+    }
 }
 
 struct OptionsView: View {
@@ -205,8 +290,6 @@ struct OptionsView: View {
     
     @AppStorage("frameRate")      private var frameRate: Int = 60
     @AppStorage("videoQuality")   private var videoQuality: Double = 1.0
-    @AppStorage("saveDirectory")  private var saveDirectory: String?
-    @AppStorage("hideSelf")       private var hideSelf: Bool = false
     @AppStorage("showMouse")      private var showMouse: Bool = true
     @AppStorage("recordMic")      private var recordMic: Bool = false
     @AppStorage("recordWinSound") private var recordWinSound: Bool = true
@@ -217,147 +300,83 @@ struct OptionsView: View {
     @AppStorage("enableAEC")      private var enableAEC: Bool = false
     
     var body: some View {
-        VStack(spacing: 6) {
-            HStack {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Resolution")
-                    Text("Frame Rate")
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Video").font(.headline)
+            VStack(spacing: 8) {
+                option("Resolution", selection: $highRes) {
+                    Text("High (auto)").tag(2)
+                    Text("Normal (1x)").tag(1)
                 }
-                VStack(alignment: .leading, spacing: 10) {
-                    Picker("", selection: $highRes) {
-                        Text("High (auto)").tag(2)
-                        Text("Normal (1x)").tag(1)
-                        //Text("Low (0.5x)").tag(0)
-                    }
-                    .buttonStyle(.borderless)
-                    .frame(minWidth: isMacOS12 ? 100 : 10)
-                    Picker("", selection: $frameRate) {
-                        if ![240, 144, 120, 90, 60, 30, 24, 15 ,10].contains(frameRate) {
-                            Text("\(frameRate) FPS").tag(frameRate)
-                        }
-                        Text("240 FPS").tag(240)
-                        Text("144 FPS").tag(144)
-                        Text("120 FPS").tag(120)
-                        Text("90 FPS").tag(90)
-                        Text("60 FPS").tag(60)
-                        Text("30 FPS").tag(30)
-                        Text("24 FPS").tag(24)
-                        Text("15 FPS").tag(15)
-                        Text("10 FPS").tag(10)
-                    }
-                    .buttonStyle(.borderless)
-                    .frame(minWidth: isMacOS12 ? 100 : 10)
-                }.scaledToFit()
-                Divider().frame(height: 50)
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Quality")
-                    Text("Background")
-                }.padding(.leading, isMacOS12 ? 0 : 8)
-                VStack(alignment: .leading, spacing: 10) {
-                    Picker("", selection: $videoQuality) {
-                        Text("High").tag(1.0)
-                        Text("Medium").tag(0.7)
-                        Text("Low").tag(0.3)
-                    }
-                    .buttonStyle(.borderless)
-                    .frame(minWidth: isMacOS12 ? 100 : 10)
-                    Picker("", selection: $background) {
-                        Text("Wallpaper").tag(BackgroundType.wallpaper)
-                        if ud.bool(forKey: "withAlpha") { Text("Transparent").tag(BackgroundType.clear) }
-                        Text("Black").tag(BackgroundType.black)
-                        Text("White").tag(BackgroundType.white)
-                        Text("Gray").tag(BackgroundType.gray)
-                        Text("Yellow").tag(BackgroundType.yellow)
-                        Text("Orange").tag(BackgroundType.orange)
-                        Text("Green").tag(BackgroundType.green)
-                        Text("Blue").tag(BackgroundType.blue)
-                        Text("Red").tag(BackgroundType.red)
-                        Text("Custom").tag(BackgroundType.custom)
-                    }
-                    .buttonStyle(.borderless)
-                    .frame(minWidth: isMacOS12 ? 100 : 10)
-                }.scaledToFit()
-                Divider().frame(height: 50)
-                VStack(alignment: .leading, spacing: isMacOS12 ? 10 : 2) {
-                    if #available(macOS 15, *) {
-                        Toggle(isOn: $recordHDR) {
-                            HStack(spacing:0){
-                                Image(systemName: "sparkles.square.filled.on.square")
-                                    .font(.subheadline)
-                                    .frame(width: isMacOS12 ? 20 : 16)
-                                Text("Record HDR")
-                                    .font(.subheadline)
-                            }
-                        }
-                        .fixedSize()
-                        .toggleStyle(.checkbox)
-                    }
-                    Toggle(isOn: $showMouse) {
-                        HStack(spacing: 0){
-                            Image(systemName: "cursorarrow")
-                                .font(isMacOS12 ? .body : .subheadline)
-                                .frame(width: isMacOS12 ? 20 : 16)
-                            Text("Record Cursor")
-                                .font(isMacOS12 ? .body : .subheadline)
-                        }
-                    }
-                    .fixedSize()
-                    .toggleStyle(.checkbox)
-                    if #available(macOS 13, *) {
-                        Toggle(isOn: $recordWinSound) {
-                            HStack(spacing: 0){
-                                Image(systemName: "speaker.wave.1.fill")
-                                    .font(isMacOS12 ? .body : .subheadline)
-                                    .frame(width: isMacOS12 ? 20 : 16)
-                                Text("App's Audio")
-                                    .font(.subheadline)
-                            }
-                        }
-                        .fixedSize()
-                        .toggleStyle(.checkbox)
-                    }
-                    HStack(spacing: 0) {
-                        Toggle(isOn: $recordMic) {
-                            Image(systemName: "mic.fill")
-                                .font(isMacOS12 ? .body : .subheadline)
-                                .frame(width: isMacOS12 ? 20 : 16)
-                        }
-                        .fixedSize()
-                        .toggleStyle(.checkbox)
-                        .onChange(of: recordMic) { _ in
-                            Task { await SCContext.performMicCheck() }
-                        }
-                        .onAppear{ if micList.isEmpty { recordMic = false } }
-                        .disabled(micList.isEmpty)
-                        Picker("", selection: $micDevice) {
-                            Text("Default".local).tag("default")
-                            ForEach(micList, id: \.self) { device in
-                                Text(device.localizedName).tag(device.localizedName)
-                            }
-                        }
-                        .disabled(!recordMic)
-                        .scaleEffect(isMacOS12 ? 1 : 0.8)
-                        .padding(.leading, isMacOS12 ? -7 : -16)
-                        .frame(width: 90, height: isMacOS12 ? 20 :12)
-                        .onAppear{
-                            let list = micList.map({ $0.localizedName })
-                            if !list.contains(micDevice) { micDevice = "default" }
-                        }
-                        Spacer().frame(width: 5)
-                        if micDevice != "default" && enableAEC{
-                            Button("⚠️", action: {
-                                let alert = createAlert(
-                                    title: "Compatibility Warning".local,
-                                    message: "The \"Acoustic Echo Cancellation\" is enabled, but it won't work on now.\n\nIf you need to use a specific input with AEC, set it to \"Default\" and select the device you want in System Preferences.\n\nOr you can start recording without AEC.".local,
-                                    button1: "OK".local, button2: "System Preferences".local)
-                                if alert.runModal() == .alertSecondButtonReturn {
-                                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.sound?input")!)
-                                }
-                            }).buttonStyle(.plain).fixedSize()
-                        }
-                    }
-                }.padding(.trailing, isMacOS12 ? 0 : -17)
+                option("Frame Rate", selection: $frameRate) {
+                    let rates = [240, 144, 120, 90, 60, 30, 24, 15, 10]
+                    if !rates.contains(frameRate) { Text("\(frameRate) FPS").tag(frameRate) }
+                    ForEach(rates, id: \.self) { rate in Text("\(rate) FPS").tag(rate) }
+                }
+                option("Quality", selection: $videoQuality) {
+                    Text("High").tag(1.0)
+                    Text("Medium").tag(0.7)
+                    Text("Low").tag(0.3)
+                }
+                option("Background", selection: $background) {
+                    Text("Wallpaper").tag(BackgroundType.wallpaper)
+                    if ud.bool(forKey: "withAlpha") { Text("Transparent").tag(BackgroundType.clear) }
+                    Text("Black").tag(BackgroundType.black)
+                    Text("White").tag(BackgroundType.white)
+                    Text("Gray").tag(BackgroundType.gray)
+                    Text("Yellow").tag(BackgroundType.yellow)
+                    Text("Orange").tag(BackgroundType.orange)
+                    Text("Green").tag(BackgroundType.green)
+                    Text("Blue").tag(BackgroundType.blue)
+                    Text("Red").tag(BackgroundType.red)
+                    Text("Custom").tag(BackgroundType.custom)
+                }
             }
+            HStack(spacing: 16) {
+                Toggle("Record Cursor", isOn: $showMouse)
+                if #available(macOS 15, *) { Toggle("Record HDR", isOn: $recordHDR) }
+            }
+            Divider()
+            Text("Audio").font(.headline)
+            if #available(macOS 13, *) { Toggle("App's Audio", isOn: $recordWinSound) }
+            HStack(spacing: 8) {
+                Toggle("Microphone", isOn: $recordMic)
+                    .disabled(micList.isEmpty)
+                    .onChange(of: recordMic) { _ in Task { await SCContext.performMicCheck() } }
+                Spacer(minLength: 0)
+                if micDevice != "default" && enableAEC {
+                    Button(action: showMicrophoneCompatibilityWarning) {
+                        Label("Compatibility Warning", systemImage: "exclamationmark.triangle").labelStyle(.iconOnly)
+                    }
+                    .help("Compatibility Warning")
+                }
+                Picker("Microphone", selection: $micDevice) {
+                    Text("Default").tag("default")
+                    ForEach(micList, id: \.uniqueID) { device in
+                        Text(device.localizedName).tag(device.localizedName)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 150, alignment: .leading)
+                .disabled(!recordMic)
+            }
+            .onAppear {
+                if micList.isEmpty { recordMic = false }
+                if !micList.contains(where: { $0.localizedName == micDevice }) { micDevice = "default" }
+            }
+        }
+        .toggleStyle(.checkbox)
+        .tint(.mypurple)
+        .frame(width: 304)
+    }
+
+    private func option<Value: Hashable, Choices: View>(_ title: LocalizedStringKey, selection: Binding<Value>,
+                                                        @ViewBuilder choices: () -> Choices) -> some View {
+        HStack {
+            Text(title).accessibilityHidden(true)
+            Spacer()
+            Picker(title, selection: selection, content: choices)
+                .labelsHidden()
+                .frame(width: 150, alignment: .leading)
         }
     }
 }

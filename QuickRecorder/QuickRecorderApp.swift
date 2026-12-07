@@ -107,6 +107,7 @@ extension Scene {
 
 class AppDelegate: NSObject, NSApplicationDelegate, SCStreamDelegate, SCStreamOutput, AVCaptureVideoDataOutputSampleBufferDelegate  {
     static let shared = AppDelegate()
+    private var statusBarMouseMonitor: Any?
     var filter: SCContentFilter?
     var isCameraReady = false
     var isPresenterON = false
@@ -187,7 +188,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, SCStreamDelegate, SCStreamOu
     }
     
     func applicationWillTerminate(_ aNotification: Notification) {
-        if SCContext.stream != nil { SCContext.stopRecording() }
+        if let statusBarMouseMonitor { NSEvent.removeMonitor(statusBarMouseMonitor) }
+        SCContext.stopRecording()
     }
     
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -263,6 +265,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SCStreamDelegate, SCStreamOu
 
         statusBarItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusBarItem.button?.image = NSImage()
+        statusBarMouseMonitor = installStatusBarMouseMonitor(for: statusBarItem)
 
         mousePointer.title = "Mouse Pointer".local
         mousePointer.level = .screenSaver
@@ -315,7 +318,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SCStreamDelegate, SCStreamOu
         }
         KeyboardShortcuts.onKeyDown(for: .saveFrame) { if SCContext.stream != nil { SCContext.saveFrame = true }}
         KeyboardShortcuts.onKeyDown(for: .screenMagnifier) { if SCContext.stream != nil { SCContext.isMagnifierEnabled.toggle() }}
-        KeyboardShortcuts.onKeyDown(for: .stop) { if SCContext.stream != nil { SCContext.stopRecording() }}
+        KeyboardShortcuts.onKeyDown(for: .stop) { SCContext.stopRecording() }
         KeyboardShortcuts.onKeyDown(for: .pauseResume) { if SCContext.stream != nil { SCContext.pauseRecording() }}
         KeyboardShortcuts.onKeyDown(for: .startWithAudio) {[self] in
             if SCContext.streamType != nil { return }
@@ -323,9 +326,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, SCStreamDelegate, SCStreamOu
             prepRecord(type: "audio", screens: SCContext.getSCDisplayWithMouse(), windows: nil, applications: nil, fastStart: true)
         }
         KeyboardShortcuts.onKeyDown(for: .startWithScreen) {[self] in
-            if SCContext.stream != nil { return }
+            guard SCContext.streamType == nil else { return }
             closeAllWindow()
-            prepRecord(type: "display", screens: SCContext.getSCDisplayWithMouse(), windows: nil, applications: nil, fastStart: true)
+            Task { @MainActor in
+                guard await SCContext.updateAvailableContent(onScreenWindowsOnly: true) != nil else { return }
+                prepRecord(type: "display", screens: SCContext.getSCDisplayWithMouse(), windows: nil, applications: nil, fastStart: true)
+            }
         }
         KeyboardShortcuts.onKeyDown(for: .startWithArea) {[self] in
             if SCContext.stream != nil { return }
@@ -333,13 +339,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, SCStreamDelegate, SCStreamOu
             showAreaSelector(size: NSSize(width: 600, height: 450))
         }
         KeyboardShortcuts.onKeyDown(for: .startWithWindow) { [self] in
-            if SCContext.stream != nil { return }
+            guard SCContext.streamType == nil else { return }
             closeAllWindow()
-            let frontmostApp = NSWorkspace.shared.frontmostApplication
-            if let pid = frontmostApp?.processIdentifier {
-                guard let scWindow = SCContext.getWindows().first(where: { $0.owningApplication?.processID == pid && $0.title != "" && $0.isOnScreen }) else { return }
+            guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
+            Task { @MainActor in
+                guard let content = await SCContext.updateAvailableContent(onScreenWindowsOnly: true),
+                      let scWindow = SCContext.getWindows(in: content).first(where: { $0.owningApplication?.processID == pid && $0.windowLayer == 0 }) else { return }
                 prepRecord(type: "window", screens: SCContext.getSCDisplayWithMouse(), windows: [scWindow], applications: nil, fastStart: true)
-                return
             }
         }
         updateStatusBar()
@@ -359,10 +365,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, SCStreamDelegate, SCStreamOu
             let w1 = NSApp.windows.filter({ !$0.title.contains("Item-0") && !$0.title.isEmpty && $0.isVisible })
             let w2 = w1.filter({ !$0.title.contains(".qma") })
             if (!w1.isEmpty && w2.isEmpty) || w1.isEmpty {
-                let offset = (!showOnDock && !showMenubar) ? 127 : 0
-                let width = isMacOS12 ? 800 : 928
-                let mainPanel = EscPanel(contentRect: NSRect(x: 0, y: 0, width: width + offset, height: 100), styleMask: [.fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
-                mainPanel.contentView = NSHostingView(rootView: ContentView())
+                let contentView = NSHostingView(rootView: ContentView())
+                let mainPanel = EscPanel(contentRect: NSRect(origin: .zero, size: contentView.fittingSize), styleMask: [.fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
+                mainPanel.contentView = contentView
                 mainPanel.title = "QuickRecorder".local
                 mainPanel.isOpaque = false
                 mainPanel.level = .floating
@@ -383,17 +388,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, SCStreamDelegate, SCStreamOu
             }
         }
         return false
-    }
-    
-    func openSettingPanel() {
-        NSApp.activate(ignoringOtherApps: true)
-        if #available(macOS 14, *) {
-            NSApp.mainMenu?.items.first?.submenu?.item(at: 3)?.performAction()
-        } else if #available(macOS 13, *) {
-            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-        } else {
-            NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
-        }
     }
     
     class EscPanel: NSPanel {
@@ -432,15 +426,13 @@ func findNSSplitVIew(view: NSView?) -> NSSplitView? {
 }
 
 func getStatusBarWidth() -> CGFloat {
-    @AppStorage("miniStatusBar") var miniStatusBar: Bool = false
-    var width = 158.0
+    let mini = ud.bool(forKey: "miniStatusBar")
     switch SCContext.streamType {
-    case nil: width = miniStatusBar ? 36.0 : 36.0
-    case .idevice: width = miniStatusBar ? 68.0 : 138.0
-    case .systemaudio: width = miniStatusBar ? 68.0 : 114.0
-    default: width = miniStatusBar ? 78.0 : 158.0
+    case nil: return 36
+    case .idevice: return mini ? 68 : 112
+    case .systemaudio: return mini ? 68 : 108
+    default: return mini ? 78 : 134
     }
-    return width
 }
 
 func process(path: String, arguments: [String]) -> String? {
@@ -537,17 +529,8 @@ extension String {
     var url: URL { return URL(fileURLWithPath: self) }
 }
 
-extension NSMenuItem {
-    func performAction() {
-        guard let menu else {
-            return
-        }
-        menu.performActionForItem(at: menu.index(of: self))
-    }
-}
-
 extension NSImage {
-    static func createScreenShot() -> NSImage? {
+    static func createScreenShot(in rect: CGRect = .infinite) -> NSImage? {
         let excludedAppBundleIDs = ["com.lihaoyun6.QuickRecorder"]
         var exclusionPIDs = [Int]()
         for app in NSWorkspace.shared.runningApplications {
@@ -566,10 +549,11 @@ extension NSImage {
             }
         }
         let pointer = UnsafeMutablePointer<UnsafeRawPointer?>.allocate(capacity: windowIDs.count)
+        defer { pointer.deallocate() }
         for (index, window) in windowIDs.enumerated() { pointer[index] = UnsafeRawPointer(bitPattern: UInt(window)) }
         let cWindowIDArray: CFArray = CFArrayCreate(kCFAllocatorDefault, pointer, windowIDs.count, nil)
 
-        guard let imageRef = CGImage(windowListFromArrayScreenBounds: CGRect.infinite, windowArray: cWindowIDArray, imageOption: []) else {
+        guard let imageRef = CGImage(windowListFromArrayScreenBounds: rect, windowArray: cWindowIDArray, imageOption: []) else {
             print("No image available")
             return nil
         }

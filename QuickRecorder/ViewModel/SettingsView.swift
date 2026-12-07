@@ -11,6 +11,26 @@ import ServiceManagement
 import KeyboardShortcuts
 import MatrixColorSelector
 
+struct PreferencesButton: View {
+    @Environment(\.self) private var environment
+
+    var body: some View {
+        Button {
+            closeMainWindow()
+            NSApp.activate(ignoringOtherApps: true)
+            if #available(macOS 14, *) {
+                environment.openSettings()
+            } else if #available(macOS 13, *) {
+                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            } else {
+                NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
+            }
+        } label: {
+            Label("Preferences", systemImage: "gearshape")
+        }
+    }
+}
+
 struct SettingsView: View {
     @State private var selectedItem: String? = "General"
     

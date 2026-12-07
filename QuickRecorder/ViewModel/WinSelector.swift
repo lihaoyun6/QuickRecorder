@@ -11,351 +11,208 @@ import AVFoundation
 import ScreenCaptureKit
 
 struct WinSelector: View {
-    @Environment(\.colorScheme) var colorScheme
-    @StateObject var viewModel = WindowSelectorViewModel()
+    private enum Phase {
+        case loading, ready, needsPermission, failed(String)
+    }
+
+    @State private var phase: Phase = .loading
+    @State private var displays = [SCDisplay]()
+    @State private var windows = [SCWindow]()
+    @State private var thumbnails = [CGWindowID: NSImage]()
+    @State private var refreshID = 0
     @State private var selected = [SCWindow]()
-    @State private var display: SCDisplay!
-    @State private var selectedTab = 0
-    @State private var isPopoverShowing = false
-    @State private var isPopoverShowing2 = false
-    @State private var disableFilter = false
+    @State private var displayID: CGDirectDisplayID?
+    @State private var showFilters = false
+    @State private var showUntitled = true
     @State private var donotCapture = false
     @State private var autoStop = 0
     var appDelegate = AppDelegate.shared
     
     var body: some View {
-        ZStack {
-            VStack(spacing: 15) {
-                if #available(macOS 15, *) {
-                    Text("Please select the window(s) to record").offset(y: 12)
-                } else {
-                    HStack {
-                        Spacer()
-                        Text("Please select the window(s) to record")
-                        Spacer()
-                        HoverButton(action: {
-                            WindowHighlighter.shared.registerMouseMonitor(mode: 2)
-                        }, label: {
-                            ZStack {
-                                Color.white.opacity(0.0001)
-                                Image("window.select")
-                                    .resizable().scaledToFit()
-                            }.frame(width: 20, height: 20)
-                        })
-                        .help("Select Window Directly")
-                        .padding(.leading, -20)
-                    }.padding(.horizontal, 10)
-                }
-                TabView(selection: $selectedTab) {
-                    let allApps = viewModel.windowThumbnails.sorted(by: { $0.key.displayID < $1.key.displayID })
-                    ForEach(allApps, id: \.key) { element in
-                        let (screen, thumbnails) = element
-                        let index = allApps.firstIndex(where: { $0.key == screen }) ?? 0
-                        ScrollView(.vertical) {
-                            VStack(spacing: 0) {
-                                ForEach(0..<thumbnails.count/4 + 1, id: \.self) { rowIndex in
-                                    HStack(spacing: 16.5) {
-                                        ForEach(0..<4, id: \.self) { columnIndex in
-                                            let index = 4 * rowIndex + columnIndex
-                                            if index <= thumbnails.count - 1 {
-                                                let item = thumbnails[index]
-                                                Button(action: {
-                                                    if !selected.contains(item.window) {
-                                                        selected.append(item.window)
-                                                    } else {
-                                                        selected.removeAll{ $0 == item.window }
-                                                    }
-                                                }, label: {
-                                                    VStack(spacing: 1){
-                                                        ZStack{
-                                                            if colorScheme == .light {
-                                                                Image(nsImage: item.image)
-                                                                    .resizable()
-                                                                    .aspectRatio(contentMode: .fit)
-                                                                    .colorMultiply(.black)
-                                                                    .blur(radius: 0.5)
-                                                                    .opacity(1)
-                                                                    .frame(width: 160, height: 90, alignment: .center)
-                                                            } else {
-                                                                Image(nsImage: item.image)
-                                                                    .resizable()
-                                                                    .aspectRatio(contentMode: .fit)
-                                                                    .colorMultiply(.black)
-                                                                    .colorInvert()
-                                                                    .blur(radius: 0.5)
-                                                                    .opacity(1)
-                                                                    .frame(width: 160, height: 90, alignment: .center)
-                                                            }
-                                                            Image(nsImage: item.image)
-                                                                .resizable()
-                                                                .aspectRatio(contentMode: .fit)
-                                                                .frame(width: 160, height: 90, alignment: .center)
-                                                            Image(systemName: "circle.fill")
-                                                                .font(.system(size: 31))
-                                                                .foregroundStyle(.white)
-                                                                .opacity(selected.contains(item.window) ? 1.0 : 0.0)
-                                                                .offset(x: 55, y: 25)
-                                                            Image(systemName: "checkmark.circle.fill")
-                                                                .font(.system(size: 27))
-                                                                .foregroundStyle(.green)
-                                                                .opacity(selected.contains(item.window) ? 1.0 : 0.0)
-                                                                .offset(x: 55, y: 25)
-                                                            Image(nsImage: SCContext.getAppIcon(item.window.owningApplication!)!)
-                                                                .resizable()
-                                                                .aspectRatio(contentMode: .fit)
-                                                                .frame(width: 40, height: 40, alignment: .center)
-                                                                .offset(y: 35)
-                                                        }
-                                                        .padding(5)
-                                                        .padding(.vertical, 5)
-                                                        .background(
-                                                            Rectangle()
-                                                                .foregroundStyle(.blue)
-                                                                .cornerRadius(5)
-                                                                .opacity(selected.contains(item.window) ? 0.2 : 0.0001)
-                                                        )
-                                                        Text(item.window.title!)
-                                                            .font(.system(size: 12))
-                                                            .foregroundStyle(.secondary)
-                                                            .lineLimit(1)
-                                                            .truncationMode(.tail)
-                                                            .frame(width: 160)
-                                                    }
-                                                }).buttonStyle(.plain)
-                                            }
-                                        }
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.leading, 12).padding(.top, 5)
-                                }
-                            }
-                        }
-                        .tag(index)
-                        .tabItem { Text(screen.nsScreen?.localizedName ?? ("Display ".local + "\(index)")) }
-                        .onAppear{ display = screen }
+        RecordingSelectorPanel(title: "Select Windows", autoStop: $autoStop, canStart: !selected.isEmpty,
+                               selectionCount: selected.count, refresh: { refreshID += 1 }, start: startRecording,
+                               tools: { windowTools }) {
+            switch phase {
+            case .loading:
+                ProgressView("Loading windows…").controlSize(.small)
+            case .needsPermission:
+                VStack(spacing: 12) {
+                    statusMessage("Screen recording access required", icon: "lock", detail: Text("Allow QuickRecorder to read windows in System Settings, then refresh."))
+                    Button("Open Settings") {
+                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
                     }
                 }
-                .frame(height: 445)
-                .padding(.horizontal, 10)
-                .onChange(of: selectedTab) { _ in selected.removeAll() }
-                .onReceive(viewModel.$isReady) { isReady in
-                    if isReady {
-                        let allApps = viewModel.windowThumbnails.sorted(by: { $0.key.displayID < $1.key.displayID })
-                        if let s = NSApp.windows.first(where: { $0.title == "Window Selector".local })?.screen,
-                           let index = allApps.firstIndex(where: { $0.key.displayID == s.displayID }) {
-                            selectedTab = index
-                        }
-                    }
-                }
-                HStack(spacing: 4) {
-                    Button(action: {
-                        self.viewModel.setupStreams(filter: !disableFilter, capture: !donotCapture)
-                        self.selected.removeAll()
-                    }, label: {
-                        VStack{
-                            Image(systemName: "arrow.clockwise.circle.fill")
-                                .font(.system(size: 36))
-                                .foregroundStyle(.blue)
-                            Text("Refresh")
-                                .foregroundStyle(.secondary)
-                                .font(.system(size: 12))
-                        }
-                        
-                    }).buttonStyle(.plain)
-                    Button(action: {
-                        isPopoverShowing2 = true
-                    }, label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.blue)
-                    })
-                    .buttonStyle(.plain)
-                    .padding(.top, 42.5)
-                    .popover(isPresented: $isPopoverShowing2, arrowEdge: .bottom, content: {
-                        VStack(alignment: .leading) {
-                            Toggle(isOn: $disableFilter) { Text("Show Windows with No Title") }
-                                .toggleStyle(.checkbox)
-                                .onChange(of: disableFilter) { _ in
-                                    self.viewModel.setupStreams(filter: !disableFilter, capture: !donotCapture)
-                                    self.selected.removeAll()
-                                }
-                            Toggle(isOn: $donotCapture) { Text("Don't Create Thumbnails") }
-                                .toggleStyle(.checkbox)
-                                .onChange(of: donotCapture) { _ in
-                                    self.viewModel.setupStreams(filter: !disableFilter, capture: !donotCapture)
-                                    self.selected.removeAll()
-                                }
-                        }
-                        .fixedSize()
-                        .padding()
-                    })
-                    Spacer()
-                    OptionsView()
-                    Spacer()
-                    Button(action: {
-                        isPopoverShowing = true
-                    }, label: {
-                        Image(systemName: "timer")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.blue)
-                    })
-                    .buttonStyle(.plain)
-                    .padding(.top, 42.5)
-                    .popover(isPresented: $isPopoverShowing, arrowEdge: .bottom, content: {
-                        HStack {
-                            Text(" Stop after".local)
-                            TextField("", value: $autoStop, formatter: NumberFormatter())
-                                .textFieldStyle(RoundedBorderTextFieldStyle())
-                            Stepper("", value: $autoStop)
-                                .padding(.leading, -10)
-                            Text("minutes ".local)
-                        }
-                        .fixedSize()
-                        .padding()
-                    })
-                    Button(action: {
-                        startRecording()
-                    }, label: {
-                        VStack{
-                            Image(systemName: "record.circle.fill")
-                                .font(.system(size: 36))
-                                .foregroundStyle(.red)
-                            Text("Start")
-                                .foregroundStyle(.secondary)
-                                .font(.system(size: 12))
-                        }
-                    })
-                    .buttonStyle(.plain)
-                    .disabled(selected.count < 1)
-                }.padding(.horizontal, 40)
-                Spacer()
-            }.padding(.top, -5)
-        }
-        .frame(width: 780, height:555)
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
-                HoverButton(action: {
-                    WindowHighlighter.shared.registerMouseMonitor()
-                }, label: {
-                    Image("window.select")
-                        .resizable().scaledToFit()
-                        .frame(width: 20)
-                }).help("Select Window Directly")
+            case .failed(let reason):
+                statusMessage("Couldn't load windows", icon: "exclamationmark.circle", detail: Text(verbatim: reason))
+            case .ready:
+                windowList
             }
         }
+        .task(id: refreshID) { await loadWindows() }
     }
-    
+
+    private var display: SCDisplay? { displays.first { $0.displayID == displayID } }
+
+    private var windowList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if displays.count > 1 {
+                Picker("Screen", selection: $displayID) {
+                    ForEach(displays, id: \.displayID) { screen in
+                        Text(displayName(screen)).tag(Optional(screen.displayID))
+                    }
+                }
+                .pickerStyle(.menu)
+                .fixedSize()
+                .onChange(of: displayID) { _ in selected.removeAll() }
+            } else if let display {
+                Label(displayName(display), systemImage: "display")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            let targets = windows.filter { window in
+                guard let display else { return false }
+                return display.frame.intersects(window.frame) && (showUntitled || !(window.title ?? "").isEmpty)
+            }
+            if targets.isEmpty {
+                statusMessage("No windows to select", icon: "macwindow",
+                              detail: Text("Open a window on this display, then refresh."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 12) {
+                        ForEach(targets, id: \.windowID) { window in windowButton(window) }
+                    }
+                    .padding(2)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func displayName(_ screen: SCDisplay) -> String {
+        screen.nsScreen?.localizedName ?? ("Display ".local + String(screen.displayID))
+    }
+
+    private func statusMessage(_ title: LocalizedStringKey, icon: String, detail: Text) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: icon).font(.title).foregroundStyle(.secondary)
+            Text(title).font(.headline)
+            detail.font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: 360)
+    }
+
+    @ViewBuilder private var windowTools: some View {
+        Button { WindowHighlighter.shared.registerMouseMonitor() } label: {
+            Image("window.select").resizable().scaledToFit().frame(width: 16, height: 16)
+        }
+        .help("Select Window Directly")
+        .accessibilityLabel(Text("Select Window Directly"))
+        Button { showFilters = true } label: {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+        }
+        .help("Window Filters")
+        .accessibilityLabel(Text("Window Filters"))
+        .popover(isPresented: $showFilters) {
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("Show Windows with No Title", isOn: $showUntitled)
+                Toggle("Don't Create Thumbnails", isOn: $donotCapture)
+            }
+            .toggleStyle(.checkbox)
+            .onChange(of: showUntitled) { show in
+                if !show { selected.removeAll { ($0.title ?? "").isEmpty } }
+            }
+            .onChange(of: donotCapture) { _ in refreshID += 1 }
+            .padding(12)
+        }
+    }
+
+    private func windowButton(_ window: SCWindow) -> some View {
+        let app = window.owningApplication
+        let appName = app.flatMap { $0.applicationName.isEmpty ? $0.bundleIdentifier : $0.applicationName } ?? ""
+        let title = window.title.flatMap { $0.isEmpty ? nil : $0 } ?? appName
+        let appIcon = app.flatMap(SCContext.getAppIcon)
+        return Button {
+            if let index = selected.firstIndex(where: { $0.windowID == window.windowID }) {
+                selected.remove(at: index)
+            } else {
+                selected.append(window)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(0.045))
+                    .aspectRatio(16 / 9, contentMode: .fit)
+                    .overlay {
+                        if let image = thumbnails[window.windowID] {
+                            Image(nsImage: image).resizable().scaledToFit().padding(4)
+                        } else if let appIcon {
+                            Image(nsImage: appIcon).resizable().scaledToFit().frame(width: 36, height: 36)
+                        } else {
+                            Image(systemName: "macwindow").font(.title).foregroundStyle(.secondary)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                Text(title).font(.body.weight(.medium)).lineLimit(1)
+                if !appName.isEmpty && title != appName {
+                    Text(appName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+        }
+        .buttonStyle(RecordingTargetStyle(isSelected: selected.contains { $0.windowID == window.windowID }))
+        .help(title)
+    }
+
+    @MainActor
+    private func loadWindows() async {
+        phase = .loading
+        selected.removeAll()
+        thumbnails = [:]
+        let content: SCShareableContent
+        do {
+            content = try await SCContext.fetchAvailableContent(onScreenWindowsOnly: true)
+        } catch {
+            guard !Task.isCancelled else { return }
+            if let streamError = error as? SCStreamError, streamError.code == .userDeclined {
+                phase = .needsPermission
+            } else {
+                phase = .failed(error.localizedDescription)
+            }
+            return
+        }
+        let activeDisplayID = displayID ?? NSApp.windows.first { $0.title == "Window Selector".local }?.screen?.displayID
+        displays = content.displays.sorted { $0.displayID < $1.displayID }
+        displayID = displays.first { $0.displayID == activeDisplayID }?.displayID ?? displays.first?.displayID
+        windows = SCContext.getWindows(in: content).filter { window in
+            guard let app = window.owningApplication, app.processID != ProcessInfo.processInfo.processIdentifier else { return false }
+            if !(window.title ?? "").isEmpty { return true }
+            // Untitled document windows are capturable. Desktop and overlay surfaces are not document choices.
+            return window.windowLayer == 0 && app.bundleIdentifier != "com.apple.finder"
+        }
+        if windows.isEmpty && !CGPreflightScreenCaptureAccess() {
+            phase = .needsPermission
+            return
+        }
+        phase = .ready
+        guard !donotCapture else { return }
+        for window in windows {
+            let windowID = window.windowID
+            let filter = SCContentFilter(desktopIndependentWindow: window)
+            let image = await captureThumbnail(filter: filter, size: window.frame.size, fitting: CGSize(width: 320, height: 180)) {
+                CGWindowListCreateImage(.null, .optionIncludingWindow, windowID, [.boundsIgnoreFraming, .nominalResolution])
+                    .map { NSImage(cgImage: $0, size: .zero) }
+            }
+            guard !Task.isCancelled else { return }
+            thumbnails[window.windowID] = image
+        }
+    }
+
     func startRecording() {
+        guard let display, !selected.isEmpty else { return }
+        let windows = selected
         closeAllWindow()
         appDelegate.createCountdownPanel(screen: display) {
             SCContext.autoStop = autoStop
-            appDelegate.prepRecord(type: (selected.count<2 ? "window" : "windows") , screens: display, windows: selected, applications: nil)
+            appDelegate.prepRecord(type: windows.count == 1 ? "window" : "windows", screens: display, windows: windows, applications: nil)
         }
-    }
-}
-
-class WindowSelectorViewModel: NSObject, ObservableObject, SCStreamDelegate, SCStreamOutput {
-    @Published var windowThumbnails = [SCDisplay:[WindowThumbnail]]()
-    @Published var isReady = false
-    private var allWindows = [SCWindow]()
-    private var streams = [SCStream]()
-    
-    override init() {
-        super.init()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            self.setupStreams()
-        }
-    }
-    
-    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        if CMSampleBufferGetImageBuffer(sampleBuffer) == nil { return }
-        let nsImage = sampleBuffer.nsImage ?? NSImage.unknowScreen
-        if let index = self.streams.firstIndex(of: stream), index + 1 <= self.allWindows.count {
-            let currentWindow = self.allWindows[index]
-            let thumbnail = WindowThumbnail(image: nsImage, window: currentWindow)
-            guard let displays = SCContext.availableContent?.displays.filter({ NSIntersectsRect(currentWindow.frame, $0.frame) }) else {
-                self.streams[index].stopCapture()
-                return
-            }
-            for d in displays {
-                DispatchQueue.main.async {
-                    if self.windowThumbnails[d] != nil {
-                        if !self.windowThumbnails[d]!.contains(where: { $0.window == currentWindow }) { self.windowThumbnails[d]!.append(thumbnail) }
-                    } else {
-                        self.windowThumbnails[d] = [thumbnail]
-                    }
-                }
-            }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { self.streams[index].stopCapture() }
-            if index + 1 == self.streams.count { DispatchQueue.main.async { self.isReady = true }}
-        }
-    }
-
-    func setupStreams(filter: Bool = true, capture: Bool = true) {
-        SCContext.updateAvailableContent {
-            Task {
-                do {
-                    self.streams.removeAll()
-                    DispatchQueue.main.async { self.windowThumbnails.removeAll() }
-                    self.allWindows = SCContext.getWindows().filter({
-                        !($0.title == "" && $0.owningApplication?.bundleIdentifier == "com.apple.finder")
-                        && $0.owningApplication?.bundleIdentifier != Bundle.main.bundleIdentifier
-                        && $0.owningApplication?.applicationName != ""
-                    })
-                    if filter { self.allWindows = self.allWindows.filter({ $0.title != "" }) }
-                    if capture {
-                        let contentFilters = self.allWindows.map { SCContentFilter(desktopIndependentWindow: $0) }
-                        for (index, contentFilter) in contentFilters.enumerated() {
-                            let streamConfiguration = SCStreamConfiguration()
-                            let width = self.allWindows[index].frame.width
-                            let height = self.allWindows[index].frame.height
-                            var factor = 0.5
-                            if width < 200 && height < 200 { factor = 1.0 }
-                            streamConfiguration.width = Int(width * factor)
-                            streamConfiguration.height = Int(height * factor)
-                            streamConfiguration.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(1))
-                            streamConfiguration.pixelFormat = kCVPixelFormatType_32BGRA
-                            if #available(macOS 13, *) { streamConfiguration.capturesAudio = false }
-                            streamConfiguration.showsCursor = false
-                            streamConfiguration.scalesToFit = true
-                            streamConfiguration.queueDepth = 3
-                            let stream = SCStream(filter: contentFilter, configuration: streamConfiguration, delegate: self)
-                            try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: .main)
-                            try await stream.startCapture()
-                            self.streams.append(stream)
-                        }
-                    } else {
-                        for w in self.allWindows {
-                            let thumbnail = WindowThumbnail(image: NSImage.unknowScreen, window: w)
-                            guard let displays = SCContext.availableContent?.displays.filter({ NSIntersectsRect(w.frame, $0.frame) }) else { break }
-                            for d in displays {
-                                DispatchQueue.main.async {
-                                    if self.windowThumbnails[d] != nil {
-                                        if !self.windowThumbnails[d]!.contains(where: { $0.window == w }) {
-                                            self.windowThumbnails[d]!.append(thumbnail)
-                                        }
-                                    } else {
-                                        self.windowThumbnails[d] = [thumbnail]
-                                    }
-                                }
-                            }
-                        }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.isReady = true }
-                    }
-                } catch {
-                    print("Get windowshot error：\(error)")
-                }
-            }
-        }
-    }
-}
-
-class WindowThumbnail {
-    let image: NSImage
-    let window: SCWindow
-
-    init(image: NSImage, window: SCWindow) {
-        self.image = image
-        self.window = window
     }
 }
