@@ -23,7 +23,6 @@ struct HighlightMask: View {
     @State var display: SCDisplay?
     @State var color: Color = .blue
     @State var showSheet: Bool = false
-    @State private var isPopoverShowing = false
     @State private var disableFilter = false
     @State private var donotCapture = false
     @State private var autoStop = 0
@@ -34,59 +33,16 @@ struct HighlightMask: View {
             .cornerRadius(10)
             .help("\(app) - \(title)")
             .sheet(isPresented: $showSheet) {
-                HStack(spacing: 4) {
-                    Button(action: {
-                        showSheet = false
-                    }, label: {
-                        VStack{
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 36))
-                                .foregroundStyle(.gray)
-                            Text("Cancel")
-                                .foregroundStyle(.secondary)
-                                .font(.system(size: 12))
-                        }
-                    }).buttonStyle(.plain)
-                    Spacer()
-                    OptionsView()
-                    Spacer()
-                    Button(action: {
-                        isPopoverShowing = true
-                    }, label: {
-                        Image(systemName: "timer")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.blue)
-                    })
-                    .buttonStyle(.plain)
-                    .padding(.top, 42.5)
-                    .popover(isPresented: $isPopoverShowing, arrowEdge: .bottom, content: {
-                        HStack {
-                            Text(" Stop after".local)
-                            TextField("", value: $autoStop, formatter: NumberFormatter())
-                                .textFieldStyle(RoundedBorderTextFieldStyle())
-                            Stepper("", value: $autoStop)
-                                .padding(.leading, -10)
-                            Text("minutes ".local)
-                        }
-                        .fixedSize()
-                        .padding()
-                    })
-                    Button(action: {
-                        startRecording()
-                    }, label: {
-                        VStack{
-                            Image(systemName: "record.circle.fill")
-                                .font(.system(size: 36))
-                                .foregroundStyle(.red)
-                            Text("Start")
-                                .foregroundStyle(.secondary)
-                                .font(.system(size: 12))
-                        }
-                    }).buttonStyle(.plain)
+                HStack(spacing: 16) {
+                    Button("Cancel") { showSheet = false }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.recordingControl)
+                        .keyboardShortcut(.cancelAction)
+                    RecordingOptionsButton()
+                    RecordingStartControls(autoStop: $autoStop, start: startRecording)
                 }
-                .focusable(false)
-                .frame(width: 640, height: 90)
-                .padding(.horizontal, 40)
+                .fixedSize()
+                .padding(16)
                 .onDisappear {
                     if let mask = WindowHighlighter.shared.mask {
                         mask.close()
@@ -270,10 +226,8 @@ class WindowHighlighter {
     }
     
     func getSCWindowWithID(_ windowID: UInt32?) -> SCWindow? {
-        guard let windowID else { return nil }
-        _ = SCContext.updateAvailableContentSync()
-        let windows = SCContext.getWindows()
-        return windows.first(where: { $0.windowID == windowID })
+        guard let windowID, let content = SCContext.updateAvailableContentSync() else { return nil }
+        return SCContext.getWindows(in: content).first { $0.windowID == windowID }
     }
     
     func getCGWindowFrame(window: [String: Any]) -> CGRect? {

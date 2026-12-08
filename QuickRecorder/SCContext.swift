@@ -91,20 +91,33 @@ class SCContext {
     }
     
     static func updateAvailableContent(completion: @escaping () -> Void) {
-        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { content, error in
-            if let error = error {
-                switch error {
-                case SCStreamError.userDeclined: requestPermissions()
-                default: print("Error: failed to fetch available content: ".local, error.localizedDescription)
-                }
-                return
-            }
-            availableContent = content
-            assert(availableContent?.displays.isEmpty != nil, "There needs to be at least one display connected!".local)
-            completion()
+        Task { @MainActor in
+            if await updateAvailableContent() != nil { completion() }
         }
     }
-    
+
+    @MainActor
+    static func fetchAvailableContent(onScreenWindowsOnly: Bool) async throws -> SCShareableContent {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: onScreenWindowsOnly)
+        try Task.checkCancellation()
+        availableContent = content
+        return content
+    }
+
+    @MainActor
+    static func updateAvailableContent(onScreenWindowsOnly: Bool = false) async -> SCShareableContent? {
+        do {
+            return try await fetchAvailableContent(onScreenWindowsOnly: onScreenWindowsOnly)
+        } catch {
+            guard !Task.isCancelled else { return nil }
+            switch error {
+            case SCStreamError.userDeclined: requestPermissions()
+            default: print("Error: failed to fetch available content: ".local, error.localizedDescription)
+            }
+            return nil
+        }
+    }
+
     static func getSelf() -> SCRunningApplication? {
         return SCContext.availableContent!.applications.first(where: { Bundle.main.bundleIdentifier == $0.bundleIdentifier })
     }
@@ -129,16 +142,12 @@ class SCContext {
         return apps
     }
     
-    static func getWindows(isOnScreen: Bool = true, hideSelf: Bool = true) -> [SCWindow] {
-        var windows = [SCWindow]()
-        windows = availableContent!.windows.filter {
-            guard let app =  $0.owningApplication,
-                  let title = $0.title else {//, !title.isEmpty else {
-                return false
-            }
+    static func getWindows(isOnScreen: Bool = true, hideSelf: Bool = true, in content: SCShareableContent = availableContent!) -> [SCWindow] {
+        var windows = content.windows.filter {
+            guard let app = $0.owningApplication else { return false }
+            let title = $0.title ?? ""
             return !excludedApps.contains(app.bundleIdentifier)
             && !title.contains("Item-0")
-            && title != "Window"
             && $0.frame.width > 40
             && $0.frame.height > 40
         }
@@ -327,6 +336,18 @@ class SCContext {
     }
     
     static func stopRecording() {
+        if streamType == .idevice {
+            AVOutputClass.shared.stopRecording()
+            return
+        }
+        guard let stream else { return }
+        stream.stopCapture()
+        finishRecording(stream)
+    }
+
+    static func finishRecording(_ stoppedStream: SCStream, startError: Error? = nil) {
+        guard stream === stoppedStream else { return }
+        stream = nil
         if ud.bool(forKey: "preventSleep") { SleepPreventer.shared.allowSleep() }
         autoStop = 0
         lastPTS = nil
@@ -339,9 +360,8 @@ class SCContext {
 
         if let w = NSApp.windows.first(where:  { $0.title == "Area Overlayer".local }) { w.close() }
         
-        if stream != nil { stream.stopCapture() }
-        stream = nil
-        if ud.bool(forKey: "recordMic") {
+        let recordsMic = ud.bool(forKey: "recordMic")
+        if recordsMic {
             micInput.markAsFinished()
             AudioRecorder.shared.stop()
             audioEngine.inputNode.removeTap(onBus: 0)
@@ -349,18 +369,24 @@ class SCContext {
             //DispatchQueue.global().async { try? audioEngine.inputNode.setVoiceProcessingEnabled(false) }
             if ud.bool(forKey: "enableAEC") { try? AECEngine.stopAudioUnit() }
         }
-        if streamType != .systemaudio {
+        let writesVideo = streamType != .systemaudio
+        if let startError {
+            if writesVideo || recordsMic { vW.cancelWriting() }
+            showNotification(title: "Failed to Record".local, body: startError.localizedDescription, id: "quickrecorder.error.\(UUID().uuidString)")
+        } else if writesVideo || recordsMic {
             let dispatchGroup = DispatchGroup()
             dispatchGroup.enter()
-            vwInput.markAsFinished()
-            if #available(macOS 13, *) { awInput.markAsFinished() }
+            if writesVideo {
+                vwInput.markAsFinished()
+                if #available(macOS 13, *) { awInput.markAsFinished() }
+            }
             vW.finishWriting {
                 if vW.status != .completed {
                     print("Video writing failed with status: \(vW.status), error: \(String(describing: vW.error))")
                     let err = vW.error?.localizedDescription ?? "Unknow Error"
                     showNotification(title: "Failed to save file".local, body: "\(err)", id: "quickrecorder.error.\(UUID().uuidString)")
                 } else {
-                    if ud.bool(forKey: "recordMic") && ud.bool(forKey: "recordWinSound") && ud.bool(forKey: "remuxAudio") {
+                    if writesVideo && recordsMic && ud.bool(forKey: "recordWinSound") && ud.bool(forKey: "remuxAudio") {
                         mixAudioTracks(videoURL: filePath.url) { result in
                             switch result {
                             case .success(let url):
@@ -384,8 +410,6 @@ class SCContext {
                 dispatchGroup.leave()
             }
             dispatchGroup.wait()
-        } else {
-            if ud.bool(forKey: "recordMic") { vW.finishWriting {} }
         }
         
         DispatchQueue.main.async {
@@ -400,27 +424,28 @@ class SCContext {
         
         audioFile = nil // close audio file
         audioFile2 = nil // close audio file2
-        if streamType == .systemaudio {
-            if ud.string(forKey: "audioFormat") == AudioFormat.mp3.rawValue && !ud.bool(forKey: "recordMic") {
+        if streamType == .systemaudio, startError == nil, !recordsMic || vW.status == .completed {
+            if ud.string(forKey: "audioFormat") == AudioFormat.mp3.rawValue && !recordsMic {
+                let inputURL = filePath1.url
+                let outputURL = inputURL.deletingPathExtension().appendingPathExtension("mp3")
                 Task {
-                    let outPutUrl = (String(filePath.dropLast(4)) + ".mp3").url
                     do {
-                        try await m4a2mp3(inputUrl: filePath1.url, outputUrl: outPutUrl)
-                        try? fd.removeItem(atPath: filePath1)
+                        try await m4a2mp3(inputUrl: inputURL, outputUrl: outputURL)
+                        try? fd.removeItem(at: inputURL)
                         if !ud.bool(forKey: "showPreview") {
                             let title = "Recording Completed".local
-                            let body = String(format: "File saved to: %@".local, outPutUrl.path.removingPercentEncoding!)
+                            let body = String(format: "File saved to: %@".local, outputURL.path.removingPercentEncoding!)
                             let id = "quickrecorder.completed.\(UUID().uuidString)"
                             showNotification(title: title, body: body, id: id)
                         } else {
-                            DispatchQueue.main.async { showPreview(path: outPutUrl.path, image: NSImage(named: "audioIcon")) }
+                            DispatchQueue.main.async { showPreview(path: outputURL.path, image: NSImage(named: "audioIcon")) }
                         }
                     } catch {
                         showNotification(title: "Failed to save file".local, body: "\(error.localizedDescription)", id: "quickrecorder.error.\(UUID().uuidString)")
                     }
                 }
             } else {
-                if ud.bool(forKey: "remuxAudio") && ud.bool(forKey: "recordMic") {
+                if ud.bool(forKey: "remuxAudio") && recordsMic {
                     let fileURL = filePath.url
                     let document = try? qmaPackageHandle.load(from: fileURL)
                     if let document = document {
@@ -447,6 +472,7 @@ class SCContext {
         }
         
         isPaused = false
+        PopoverState.shared.isPaused = false
         hideMousePointer = false
         window = nil
         screen = nil
@@ -454,7 +480,7 @@ class SCContext {
         AppDelegate.shared.presenterType = "OFF"
         updateStatusBar()
         
-        if !(ud.bool(forKey: "recordMic") && ud.bool(forKey: "recordWinSound") && ud.bool(forKey: "remuxAudio")) && streamType != .systemaudio {
+        if startError == nil, writesVideo, !(recordsMic && ud.bool(forKey: "recordWinSound") && ud.bool(forKey: "remuxAudio")) {
             if let vW = vW {
                 if vW.status != .completed {
                     streamType = nil
@@ -816,7 +842,7 @@ class SCContext {
                     switch exportSession.status {
                     case .completed:
                         let  fileManager = fd
-                        try? fileManager.removeItem(atPath: filePath)
+                        try? fileManager.removeItem(at: videoURL)
                         try? fileManager.removeItem(atPath: audioOutputURL.path)
                         completion(.success(outputURL))
                     case .failed:

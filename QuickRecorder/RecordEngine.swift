@@ -15,20 +15,40 @@ import AECAudioStream
 
 extension AppDelegate {
     @objc func prepRecord(type: String, screens: SCDisplay?, windows: [SCWindow]?, applications: [SCRunningApplication]?, fastStart: Bool = false) {
+        guard SCContext.streamType == nil else { return }
+        func sourceUnavailable() {
+            _ = createAlert(title: "Failed to Record".local,
+                            message: "The selected recording source is no longer available. Please select it again.".local,
+                            button1: "OK".local).runModal()
+        }
+        guard let content = SCContext.availableContent, let displayID = screens?.displayID,
+              let screen = content.displays.first(where: { $0.displayID == displayID }) else { return sourceUnavailable() }
+
+        let mode: StreamType
+        var selectedWindows: [SCWindow]?
+        var selectedApps: [SCRunningApplication]?
         switch type {
-        case "window":  SCContext.streamType = .window
-        case "windows":  SCContext.streamType = .windows
-        case "display": SCContext.streamType = .screen
-        case "application": SCContext.streamType = .application
-        case "area": SCContext.streamType = .screenarea
-        case "audio":   SCContext.streamType = .systemaudio
-            default: return // if we don't even know what to record I don't think we should even try
+        case "window", "windows":
+            let ids = Set((windows ?? []).map(\.windowID))
+            let matches = content.windows.filter { ids.contains($0.windowID) }
+            guard !matches.isEmpty, matches.count == ids.count else { return sourceUnavailable() }
+            selectedWindows = matches
+            mode = matches.count == 1 ? .window : .windows
+        case "application":
+            let ids = Set((applications ?? []).map(\.processID))
+            let matches = content.applications.filter { ids.contains($0.processID) }
+            guard !matches.isEmpty, matches.count == ids.count else { return sourceUnavailable() }
+            selectedApps = matches
+            mode = .application
+        case "display": mode = .screen
+        case "area": mode = .screenarea
+        case "audio": mode = .systemaudio
+        default: return
         }
         var isDirectory: ObjCBool = false
         let outputPath = saveDirectory!
         if fd.fileExists(atPath: outputPath, isDirectory: &isDirectory) {
             if !isDirectory.boolValue {
-                SCContext.streamType = nil
                 _ = createAlert(title: "Failed to Record".local, message: "The output path is a file instead of a folder!".local, button1: "OK").runModal()
                 return
             }
@@ -36,53 +56,42 @@ extension AppDelegate {
             do {
                 try fd.createDirectory(atPath: outputPath, withIntermediateDirectories: true, attributes: nil)
             } catch {
-                SCContext.streamType = nil
                 _ = createAlert(title: "Failed to Record".local, message: "Unable to create output folder!".local, button1: "OK").runModal()
                 return
             }
         }
         
-        // file preparation
-        if let screens = screens {
-            SCContext.screen = SCContext.availableContent!.displays.first(where: { $0 == screens })
-        } else { SCContext.streamType = nil; return }
-        
-        if let windows = windows {
-            SCContext.window = SCContext.availableContent!.windows.filter({ windows.contains($0) })
-        } else { if SCContext.streamType == .window { SCContext.streamType = nil; return } }
-        
-        if let applications = applications {
-            SCContext.application = SCContext.availableContent!.applications.filter({ applications.contains($0) })
-        } else { if SCContext.streamType == .application { SCContext.streamType = nil; return } }
-        
-        let screen = SCContext.screen ?? SCContext.getSCDisplayWithMouse()!
+        SCContext.streamType = mode
+        SCContext.screen = screen
+        SCContext.window = selectedWindows
+        SCContext.application = selectedApps
         let qrSelf = SCContext.getSelf()
         let qrWindows = SCContext.getSelfWindows()
-        let dockApp = SCContext.availableContent!.applications.first(where: { $0.bundleIdentifier.description == "com.apple.dock" })
-        let wallpaper = SCContext.availableContent!.windows.filter({
+        let dockApp = content.applications.first(where: { $0.bundleIdentifier.description == "com.apple.dock" })
+        let wallpaper = content.windows.filter({
             guard let title = $0.title else { return false }
             return $0.owningApplication?.bundleIdentifier == "com.apple.dock" && title != "LPSpringboard" && title != "Dock"
         })
-        let desktop = SCContext.availableContent!.windows.filter({
+        let desktop = content.windows.filter({
             guard let title = $0.title else { return false }
             return $0.owningApplication?.bundleIdentifier == "" && title == "Desktop"
         })
-        let dockWindow = SCContext.availableContent!.windows.filter({
+        let dockWindow = content.windows.filter({
             guard let title = $0.title else { return true }
             return $0.owningApplication?.bundleIdentifier == "com.apple.dock" && title == "Dock"
         })
-        let desktopFiles = SCContext.availableContent!.windows.filter({
+        let desktopFiles = content.windows.filter({
             $0.owningApplication?.bundleIdentifier == "com.apple.finder"
             && $0.title == "" && $0.frame == screen.frame })
-        let controlCenterWindow = SCContext.availableContent!.applications.filter({ $0.bundleIdentifier == "com.apple.controlcenter" })
-        let mouseWindow = SCContext.availableContent!.windows.filter({ $0.title == "Mouse Pointer".local && $0.owningApplication?.bundleIdentifier == Bundle.main.bundleIdentifier })
-        let camLayer = SCContext.availableContent!.windows.filter({ $0.title == "Camera Overlayer".local && $0.owningApplication?.bundleIdentifier == Bundle.main.bundleIdentifier })
+        let controlCenterWindow = content.applications.filter({ $0.bundleIdentifier == "com.apple.controlcenter" })
+        let mouseWindow = content.windows.filter({ $0.title == "Mouse Pointer".local && $0.owningApplication?.bundleIdentifier == Bundle.main.bundleIdentifier })
+        let camLayer = content.windows.filter({ $0.title == "Camera Overlayer".local && $0.owningApplication?.bundleIdentifier == Bundle.main.bundleIdentifier })
         var appBlackList = [String]()
         if let savedData = ud.data(forKey: "hiddenApps"),
            let decodedApps = try? JSONDecoder().decode([AppInfo].self, from: savedData) {
             appBlackList = (decodedApps as [AppInfo]).map({ $0.bundleID })
         }
-        let excliudedApps = SCContext.availableContent!.applications.filter({ appBlackList.contains($0.bundleIdentifier) })
+        let excliudedApps = content.applications.filter({ appBlackList.contains($0.bundleIdentifier) })
         
         if SCContext.streamType == .window || SCContext.streamType == .windows {
             if var includ = SCContext.window {
@@ -282,23 +291,41 @@ extension AppDelegate {
             }
         }
         
-        SCContext.stream = SCStream(filter: filter, configuration: conf, delegate: self)
+        let stream = SCStream(filter: filter, configuration: conf, delegate: self)
         do {
-            try SCContext.stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: .global())
-            if #available(macOS 13, *) { try SCContext.stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: .global()) }
-            if !audioOnly {
-                initVideo(conf: conf)
-            } else {
-                //SCContext.startTime = Date.now
-                if recordMic { startMicRecording() }
-            }
-            try await SCContext.stream.startCapture()
+            try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: .global())
+            if #available(macOS 13, *) { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: .global()) }
         } catch {
-            assertionFailure("capture failed".local)
+            if audioOnly {
+                SCContext.audioFile = nil
+                if recordMic { SCContext.vW?.cancelWriting() }
+            }
+            await MainActor.run {
+                SCContext.streamType = nil
+                SCContext.showNotification(title: "Failed to Record".local, body: error.localizedDescription, id: "quickrecorder.error.\(UUID().uuidString)")
+            }
+            return
+        }
+        if !audioOnly { initVideo(conf: conf) }
+        else if recordMic { startMicRecording() }
+        await startPreparedStream(stream, audioOnly: audioOnly)
+    }
+
+    @MainActor
+    private func startPreparedStream(_ stream: SCStream, audioOnly: Bool) async {
+        SCContext.stream = stream
+        do {
+            try await stream.startCapture()
+        } catch {
+            SCContext.finishRecording(stream, startError: error)
+            return
+        }
+        guard SCContext.stream === stream else {
+            try? await stream.stopCapture()
             return
         }
         if !audioOnly { registerGlobalMouseMonitor() }
-        DispatchQueue.main.async { updateStatusBar() }
+        updateStatusBar()
         if preventSleep { SleepPreventer.shared.preventSleep(reason: "Screen recording in progress") }
     }
 
@@ -487,6 +514,7 @@ extension AppDelegate {
     }
     
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of outputType: SCStreamOutputType) {
+        guard SCContext.stream === stream else { return }
         if SCContext.saveFrame, let imageBuffer = sampleBuffer.imageBuffer {
             SCContext.saveFrame = false
             
@@ -625,8 +653,7 @@ extension AppDelegate {
         print("closing stream with error:\n".local, error,
               "\nthis might be due to the window closing or the user stopping from the sonoma ui".local)
         DispatchQueue.main.async {
-            SCContext.stream = nil
-            SCContext.stopRecording()
+            SCContext.finishRecording(stream)
         }
     }
 }

@@ -36,7 +36,7 @@ struct resizeView: View {
     var screen: SCDisplay!
     
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 4) {
                 Text("Area Size:")
                 TextField("", value: $areaWidth, formatter: NumberFormatter())
@@ -76,7 +76,6 @@ struct resizeView: View {
 }
 
 struct AreaSelector: View {
-    @State private var isPopoverShowing = false
     @State private var resizePopoverShowing = false
     @State private var autoStop = 0
     @State private var nsWindow: NSWindow?
@@ -85,127 +84,54 @@ struct AreaSelector: View {
     var appDelegate = AppDelegate.shared
     
     var body: some View {
-        ZStack {
-            Color(nsColor: NSColor.windowBackgroundColor)
-                .cornerRadius(10)
-            VStack {
-                HStack(spacing: 6) {
-                    Spacer()
-                    Button(action: {
-                        nsWindow?.close()
-                        for w in NSApp.windows.filter({$0.title == "Area Selector".local }) { w.close() }
-                        appDelegate.stopGlobalMouseMonitor()
-                        WindowHighlighter.shared.registerMouseMonitor(mode: 2)
-                    }, label: {
-                        VStack(spacing:0){
-                            ZStack {
-                                Image(systemName: "circle.fill")
-                                    .font(.system(size: 36))
-                                    .foregroundStyle(.green)
-                                Image("window.select")
-                                    .resizable().scaledToFit()
-                                    .foregroundStyle(.black)
-                                    .frame(width: 27)
-                                    .offset(y: 0.5)
-                                    .blendMode(.destinationOut)
-                            }
-                            .compositingGroup()
-                            .frame(width: 42, height: 41)
-                            Text("Window Area")
-                                .foregroundStyle(.secondary)
-                                .font(.system(size: 12))
-                        }
-                    }).buttonStyle(.plain)
-                    Button(action: {
-                        resizePopoverShowing = true
-                    }, label: {
-                        VStack{
-                            Image(systemName: "viewfinder.circle.fill")
-                                .font(.system(size: 36))
-                                .foregroundStyle(.blue)
-                            Text("Resize")
-                                .foregroundStyle(.secondary)
-                                .font(.system(size: 12))
-                        }
-                    })
-                    .buttonStyle(.plain)
-                    .sheet(isPresented: $resizePopoverShowing, content: {
-                        HStack(spacing: 10) {
-                            Button(action: {
-                                resizePopoverShowing = false
-                            }, label: {
-                                VStack{
-                                    Image(systemName: "arrow.uturn.backward.circle.fill")
-                                        .font(.system(size: 30))
-                                        .foregroundStyle(.secondary)
-                                    Text("Back")
-                                        .foregroundStyle(.secondary)
-                                        .font(.system(size: 12))
-                                }
-                                
-                            }).buttonStyle(.plain)
-                            resizeView(screen: screen)
-                        }.padding()
-                    })
-                    Spacer()
-                    OptionsView().padding(.horizontal, 10)
-                    Spacer()
-                    Button(action: {
-                        isPopoverShowing = true
-                    }, label: {
-                        Image(systemName: "timer")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.blue)
-                    })
-                    .buttonStyle(.plain)
-                    .padding(.top, 42.5)
-                    .popover(isPresented: $isPopoverShowing, arrowEdge: .bottom, content: {
-                        HStack {
-                            Text(" Stop after".local)
-                            TextField("", value: $autoStop, formatter: NumberFormatter())
-                                .textFieldStyle(RoundedBorderTextFieldStyle())
-                            Stepper("", value: $autoStop)
-                                .padding(.leading, -10)
-                            Text("minutes ".local)
-                        }
-                        .fixedSize()
-                        .padding()
-                    })
-                    Button(action: {
-                        startRecording()
-                    }, label: {
-                        VStack{
-                            Image(systemName: "record.circle.fill")
-                                .font(.system(size: 36))
-                                .foregroundStyle(.red)
-                            Text("Start")
-                                .foregroundStyle(.secondary)
-                                .font(.system(size: 12))
-                        }
-                    }).buttonStyle(.plain)
-                    Spacer()
-                }
-            }.padding(.horizontal, 10)
-            Button(action: {
-                /*for w in NSApp.windows.filter({ $0.title == "Area Selector".local || $0.title == "Start Recording".local}) { w.close() }
-                if let monitor = keyMonitor {
-                    NSEvent.removeMonitor(monitor)
-                    keyMonitor = nil
-                }
-                appDelegate.stopGlobalMouseMonitor()*/
-                nsWindow?.close()
-            }, label: {
-                Image(systemName: "x.circle")
-                    .font(.system(size: 12, weight: .bold))
+        HStack(spacing: 12) {
+            Button { nsWindow?.close() } label: {
+                Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(.secondary)
-            })
-            .buttonStyle(.plain)
-            .padding(.top, -39)
-            .padding(.leading, -389)
+            }
+            .buttonStyle(.borderless)
             .keyboardShortcut(.cancelAction)
+            .accessibilityLabel(Text("Cancel"))
+            .help(Text("Cancel"))
+
+            VStack(alignment: .leading, spacing: 4) {
+                Button {
+                    nsWindow?.close()
+                    for window in NSApp.windows.filter({ $0.title == "Area Selector".local }) { window.close() }
+                    appDelegate.stopGlobalMouseMonitor()
+                    WindowHighlighter.shared.registerMouseMonitor(mode: 2)
+                } label: {
+                    Label {
+                        Text("Window Area")
+                    } icon: {
+                        Image("window.select").resizable().scaledToFit().frame(width: 14, height: 14)
+                    }
+                }
+                Button { resizePopoverShowing = true } label: {
+                    Label("Resize", systemImage: "viewfinder")
+                }
+                .sheet(isPresented: $resizePopoverShowing) {
+                    VStack(alignment: .trailing, spacing: 12) {
+                        resizeView(screen: screen)
+                        Button("Back") { resizePopoverShowing = false }
+                            .keyboardShortcut(.cancelAction)
+                    }
+                    .padding(16)
+                }
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.recordingControl)
+            .controlSize(.small)
+
+            Divider().frame(height: 40)
+            RecordingOptionsButton()
+            Divider().frame(height: 40)
+            RecordingStartControls(autoStop: $autoStop, start: startRecording)
         }
-        .focusable(false)
-        .frame(width: 790, height: 90)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .fixedSize()
+        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .background(WindowAccessor(onWindowOpen: { w in nsWindow = w }, onWindowClose: {
             DispatchQueue.main.async {
                 for w in NSApp.windows.filter({ $0.title == "Area Selector".local }) { w.close() }
