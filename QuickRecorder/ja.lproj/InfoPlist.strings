@@ -1,0 +1,9 @@
+/* 
+  InfoPlist.strings
+  QuickRecorder
+
+  Japanese localization
+*/
+"NSMicrophoneUsageDescription" = "マイクの音声を収録するために使用します。";
+"NSCameraUsageDescription" = "カメラやモバイル機器の映像を収録するために使用します。";
+"NSHumanReadableCopyright" = "Copyright © 2024 lihaoyun6. All rights reserved.";
